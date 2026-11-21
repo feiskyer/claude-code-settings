@@ -97,5 +97,43 @@ class AtlasGenerationTests(unittest.TestCase):
         post.assert_called_once()
 
 
+class GeminiModelSelectionTests(unittest.TestCase):
+    def run_main(self, *extra):
+        client = Mock()
+        part = Mock(text=None, thought=False)
+        part.inline_data.data = b"png"
+        client.models.generate_content.return_value.candidates = [
+            Mock(content=Mock(parts=[part]))
+        ]
+        argv = ["nanobanana.py", "--prompt", "a cat", "--output", "out.png", *extra]
+        with (
+            patch("sys.argv", argv),
+            patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}),
+            patch.object(nanobanana.genai, "Client", return_value=client),
+            patch.object(nanobanana.Image, "open", return_value=Mock()),
+        ):
+            nanobanana.main()
+        return client.models.generate_content.call_args.kwargs
+
+    def test_default_gemini_model_keeps_search_and_thinking(self):
+        kwargs = self.run_main()
+
+        self.assertEqual(kwargs["model"], nanobanana.DEFAULT_GEMINI_MODEL)
+        self.assertEqual(kwargs["model"], "gemini-nano-banana-2.1")
+        self.assertIsNotNone(kwargs["config"].tools)
+        self.assertIsNotNone(kwargs["config"].thinking_config)
+
+    def test_legacy_gemini_model_disables_search_and_thinking(self):
+        kwargs = self.run_main("--model", "gemini-2.5-flash-image")
+
+        self.assertEqual(kwargs["model"], "gemini-2.5-flash-image")
+        self.assertIsNone(kwargs["config"].tools)
+        self.assertIsNone(kwargs["config"].thinking_config)
+
+    def test_rejects_unknown_gemini_model(self):
+        with self.assertRaises(SystemExit):
+            self.run_main("--model", "google/nano-banana/text-to-image-developer")
+
+
 if __name__ == "__main__":
     unittest.main()

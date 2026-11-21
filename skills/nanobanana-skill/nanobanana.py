@@ -30,7 +30,13 @@ ASPECT_RATIO_MAP = {
     "1536x672": "21:9",  # 21:9
 }
 
-DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-image-preview"
+GEMINI_MODELS = (
+    "gemini-nano-banana-2.1",
+    "gemini-3.1-flash-image",
+    "gemini-3-pro-image",
+    "gemini-2.5-flash-image",
+)
+DEFAULT_GEMINI_MODEL = GEMINI_MODELS[0]
 DEFAULT_ATLAS_MODEL = "google/nano-banana/text-to-image-developer"
 DEFAULT_ATLAS_API_BASE = "https://api.atlascloud.ai/api/v1"
 ATLAS_TERMINAL_FAILURES = {"failed", "canceled", "cancelled"}
@@ -143,7 +149,8 @@ def main():
     parser.add_argument(
         "--model",
         type=str,
-        help="Provider model override",
+        help="Model override (Gemini: one of the listed models, default: %s; Atlas Cloud: any Atlas model ID, default: %s)"
+        % (DEFAULT_GEMINI_MODEL, DEFAULT_ATLAS_MODEL),
     )
     parser.add_argument(
         "--resolution",
@@ -218,9 +225,14 @@ def main():
             "Set it in ~/.nanobanana.env or export it."
         )
 
+    model = args.model or DEFAULT_GEMINI_MODEL
+    if model not in GEMINI_MODELS:
+        parser.error(
+            f"Unsupported Gemini model: {model} (choose from {', '.join(GEMINI_MODELS)})"
+        )
+
     # Initialize Gemini client
     client = genai.Client(api_key=api_key)
-    model = args.model or DEFAULT_GEMINI_MODEL
 
     # Build contents list for the API call
     contents = []
@@ -251,9 +263,11 @@ def main():
             image_size=args.resolution,
         ),
     }
-    if not getattr(args, "no_search", False):
+    # gemini-2.5 image models reject Google Search grounding and thinking
+    legacy_model = model.startswith("gemini-2.5")
+    if not args.no_search and not legacy_model:
         config_kwargs["tools"] = [types.Tool(google_search=types.GoogleSearch())]
-    if not getattr(args, "no_think", False):
+    if not args.no_think and not legacy_model:
         config_kwargs["thinking_config"] = types.ThinkingConfig(include_thoughts=True)
 
     # Generate or edit image
@@ -277,6 +291,9 @@ def main():
         if part.text is not None:
             print(f"{part.text}", end="")
         elif part.inline_data is not None and part.inline_data.data is not None:
+            # Skip draft images produced during thinking; keep only the final one
+            if part.thought:
+                continue
             image = Image.open(BytesIO(part.inline_data.data))
 
             image.save(args.output)

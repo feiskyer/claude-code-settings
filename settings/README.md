@@ -45,13 +45,13 @@ Configuration for using Claude Code with Azure AI Foundry native mode. Uses `CLA
 
 ### [minimax.json](minimax.json)
 
-Configuration for using Claude Code with the MiniMax global Anthropic-compatible API. Uses MiniMax-M3.1-Flash by default and for the Sonnet, Haiku, and small-model aliases. The Opus alias selects MiniMax-M3. These are sample defaults: keep any explicitly chosen legacy or custom model IDs when updating an existing configuration.
+Configuration for using Claude Code with the MiniMax global Anthropic-compatible API. Uses MiniMax-M3.1-Flash by default and for the Sonnet, Haiku, and small-model aliases. The Opus alias selects MiniMax-M4. These are sample defaults: keep any explicitly chosen legacy or custom model IDs when updating an existing configuration.
 
 ### [minimax-cn.json](minimax-cn.json)
 
 Configuration for using Claude Code with the MiniMax China Anthropic-compatible API. It uses the same model mapping as the global configuration.
 
-Keep `alwaysThinkingEnabled` enabled for MiniMax-M3.1-Flash, which supports adaptive thinking only. Its supported effort levels are `low`, `medium`, `high`, `xhigh`, and `max`; Claude Code's `--effort` option controls this. MiniMax-M3 also supports disabled thinking and ignores effort. See the [MiniMax model guide](https://platform.minimax.io/docs/guides/models-intro.md).
+Keep `alwaysThinkingEnabled` enabled for MiniMax-M4 and MiniMax-M3.1-Flash. Both use adaptive thinking. Use Claude Code’s `--effort` option to select `low`, `medium`, `high`, `xhigh`, or `max`. See the [MiniMax model guide](https://platform.minimax.io/docs/guides/text-generation).
 
 #### MiniMax API endpoints
 

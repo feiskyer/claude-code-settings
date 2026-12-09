@@ -150,14 +150,15 @@ Please visit https://github.com/login/device and enter code XXXX-XXXX to authent
 
 **核心特性：**
 
-- 多种宽高比和分辨率（1K、2K、4K）
-- 图片编辑功能
-- 多模型选择（gemini-nano-banana-2.1 默认、gemini-3.1-flash-image、gemini-3-pro-image、gemini-2.5-flash-image）
+- 多种宽高比（含 1:4、4:1、1:8、8:1）和分辨率（512 到 8K）
+- 图片编辑、多参考图合成、多轮编辑（`--previous-id`）
+- Nano Banana 3 新功能：透明背景、直接超分到 2K/4K/8K、可编辑分层 SVG、二值蒙版局部编辑、图层分解、视频生图、图片搜索 grounding
+- 多模型选择（gemini-nano-banana-3 默认，兼容 gemini-nano-banana-2.1、gemini-3.1-flash-image、gemini-3-pro-image、gemini-2.5-flash-image）
 
 **依赖：**
 
 - `GEMINI_API_KEY`（配置在 `~/.nanobanana.env`）
-- Python3 + google-genai, Pillow, python-dotenv
+- Python3 + google-genai（>=3.8.0）, Pillow, python-dotenv
 
 </details>
 

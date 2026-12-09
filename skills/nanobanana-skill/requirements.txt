@@ -1,4 +1,4 @@
 python-dotenv
 httpx[socks]
-google-genai
+google-genai>=3.8.0
 Pillow

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Generate or edit images using Google Gemini API
+# Generate or edit images using Google Gemini API (or Atlas Cloud, --provider atlas)
 #
 # gemini-nano-banana-3 (default) goes through the Interactions API, which is
 # where its new features live (transparent backgrounds, 8K, upscale, layered
@@ -9,9 +9,12 @@ import argparse
 import base64
 import mimetypes
 import os
+import time
 import uuid
 from io import BytesIO
+from urllib.parse import quote
 
+import httpx
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -48,6 +51,10 @@ ASPECT_RATIOS = [
 ]
 SIZE_CHOICES = list(ASPECT_RATIO_MAP.keys()) + ASPECT_RATIOS + ["auto"]
 
+DEFAULT_ATLAS_MODEL = "google/nano-banana/text-to-image-developer"
+DEFAULT_ATLAS_API_BASE = "https://api.atlascloud.ai/api/v1"
+ATLAS_TERMINAL_FAILURES = {"failed", "canceled", "cancelled"}
+
 
 def resolve_aspect_ratio(size):
     """Return the aspect ratio string, or None to let the model decide."""
@@ -56,9 +63,99 @@ def resolve_aspect_ratio(size):
     return ASPECT_RATIO_MAP.get(size, size)
 
 
+def atlas_response_data(response):
+    response.raise_for_status()
+    body = response.json()
+    if not isinstance(body, dict):
+        raise TypeError("Atlas Cloud returned a non-object response.")
+    code = body.get("code")
+    if code not in (None, 0, 200):
+        raise RuntimeError(
+            body.get("message") or f"Atlas Cloud request failed with code {code}."
+        )
+    data = body.get("data", body)
+    if not isinstance(data, dict):
+        raise TypeError("Atlas Cloud response does not contain an object payload.")
+    return data
+
+
+def generate_with_atlas(args, aspect_ratio, api_key):
+    """Text-to-image through Atlas Cloud; returns the image bytes."""
+    api_base = os.getenv("ATLASCLOUD_MEDIA_API_BASE", DEFAULT_ATLAS_API_BASE).rstrip(
+        "/"
+    )
+    model = args.model or DEFAULT_ATLAS_MODEL
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    payload = {"model": model, "prompt": args.prompt}
+    if aspect_ratio:
+        payload["aspect_ratio"] = aspect_ratio
+
+    # Intentionally submit exactly once. A failed generation request must be retried by the user.
+    submitted = atlas_response_data(
+        httpx.post(
+            f"{api_base}/model/generateImage",
+            headers=headers,
+            json=payload,
+            timeout=args.request_timeout,
+        )
+    )
+    prediction_id = submitted.get("id")
+    if not prediction_id:
+        raise ValueError("Atlas Cloud response does not contain a prediction id.")
+
+    deadline = time.monotonic() + args.poll_timeout
+    result = submitted
+    while True:
+        status = str(result.get("status", "")).lower()
+        if status == "completed":
+            break
+        if status in ATLAS_TERMINAL_FAILURES:
+            raise RuntimeError(
+                result.get("error") or f"Atlas Cloud generation {status}."
+            )
+        if time.monotonic() >= deadline:
+            raise TimeoutError(
+                f"Atlas Cloud generation did not complete within {args.poll_timeout} seconds."
+            )
+        time.sleep(args.poll_interval)
+        result = atlas_response_data(
+            httpx.get(
+                f"{api_base}/model/prediction/{quote(str(prediction_id), safe='')}",
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout=args.request_timeout,
+            )
+        )
+
+    outputs = result.get("outputs")
+    if not isinstance(outputs, list) or not outputs or not isinstance(outputs[0], str):
+        raise ValueError("Atlas Cloud completed without an image output URL.")
+    output = httpx.get(outputs[0], timeout=args.request_timeout)
+    output.raise_for_status()
+    return output.content
+
+
+def run_atlas(args, api_key):
+    """Text-to-image through Atlas Cloud."""
+    print(f"Generating image via Atlas Cloud (size: {args.size}) with prompt: {args.prompt}")
+    data = generate_with_atlas(args, resolve_aspect_ratio(args.size), api_key)
+    Image.open(BytesIO(data)).save(args.output)
+    print(f"\n\nImage saved to: {args.output}")
+    return True
+
+
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Generate or edit images using Google Gemini API"
+    )
+    parser.add_argument(
+        "--provider",
+        choices=["gemini", "atlas"],
+        default="gemini",
+        help="Image provider (default: gemini). 'atlas' = Atlas Cloud text-to-image, "
+        "billed per image to your Atlas Cloud account",
     )
     parser.add_argument(
         "--prompt",
@@ -90,9 +187,10 @@ def parse_args():
     parser.add_argument(
         "--model",
         type=str,
-        default=NB3_MODEL,
-        choices=[NB3_MODEL] + LEGACY_MODELS,
-        help=f"Model to use for image generation (default: {NB3_MODEL})",
+        default=None,
+        help=f"Model to use. Gemini: {NB3_MODEL} (default) or one of "
+        f"{', '.join(LEGACY_MODELS)}. Atlas Cloud: any Atlas image model ID "
+        f"(default: {DEFAULT_ATLAS_MODEL})",
     )
     parser.add_argument(
         "--resolution",
@@ -158,6 +256,26 @@ def parse_args():
         help="Interaction ID from an earlier run, for multi-turn edits/upscales",
     )
 
+    atlas = parser.add_argument_group("Atlas Cloud (--provider atlas) only")
+    atlas.add_argument(
+        "--poll-interval",
+        type=float,
+        default=3.0,
+        help="Result polling interval in seconds (default: 3)",
+    )
+    atlas.add_argument(
+        "--poll-timeout",
+        type=float,
+        default=600.0,
+        help="Result polling timeout in seconds (default: 600)",
+    )
+    atlas.add_argument(
+        "--request-timeout",
+        type=float,
+        default=60.0,
+        help="HTTP request timeout in seconds (default: 60)",
+    )
+
     args = parser.parse_args()
 
     nb3_only = {
@@ -170,6 +288,30 @@ def parse_args():
         "--thinking-level": args.thinking_level,
         "--previous-id": args.previous_id,
     }
+    if args.provider == "atlas":
+        used = [flag for flag, value in nb3_only.items() if value]
+        if args.input:
+            used.insert(0, "--input")
+        if used:
+            parser.error(
+                f"{', '.join(used)} not supported with --provider atlas "
+                "(text-to-image only)"
+            )
+        if not args.prompt:
+            parser.error("--prompt is required")
+        if min(args.poll_interval, args.poll_timeout, args.request_timeout) <= 0:
+            parser.error("Atlas Cloud timeout and polling values must be positive.")
+        api_key = os.getenv("ATLASCLOUD_API_KEY") or ""
+        if not api_key:
+            parser.error("Missing ATLASCLOUD_API_KEY environment variable.")
+        return args, api_key
+
+    args.model = args.model or NB3_MODEL
+    if args.model not in [NB3_MODEL] + LEGACY_MODELS:
+        parser.error(
+            f"Unsupported Gemini model: {args.model} "
+            f"(choose from {', '.join([NB3_MODEL] + LEGACY_MODELS)})"
+        )
     if args.model != NB3_MODEL:
         used = [flag for flag, value in nb3_only.items() if value]
         if args.resolution == "8K":
@@ -407,7 +549,9 @@ def run_interactions(args, api_key):
 
 def main():
     args, api_key = parse_args()
-    if args.model == NB3_MODEL:
+    if args.provider == "atlas":
+        image_saved = run_atlas(args, api_key)
+    elif args.model == NB3_MODEL:
         image_saved = run_interactions(args, api_key)
     else:
         image_saved = run_generate_content(args, api_key)
